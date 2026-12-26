@@ -1,0 +1,21 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# Web UI dependencies & build output
+/web/node_modules/
+/web/dist/
+/web/.vite/
+
+# Local runtime state & secrets
+.env
+*.db
+*.db-shm
+*.db-wal
+*.sock
+*.log
+
+# OS / Editor
+.DS_Store
+.idea/
+.vscode/

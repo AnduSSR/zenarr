@@ -1,0 +1,45 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/zenarr-sdk",
+    "crates/zenarr-core",
+    "crates/zenarr-plugin-prowlarr",
+    "crates/zenarr-plugin-qbittorrent",
+    "crates/zenarr-plugin-radarr",
+    "crates/zenarr-plugin-sonarr",
+    "crates/zenarr-plugin-seerr",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = { version = "0.8", features = ["ws", "macros"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
+parking_lot = "0.12"
+quick-xml = "0.37"
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["default-tls", "json", "stream"] }
+rusqlite = "0.32"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.44", features = ["full"] }
+tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+urlencoding = "2.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+zenoh = { version = "1.10.2", default-features = false, features = ["transport_unixsock-stream", "transport_tcp", "shared-memory"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+codegen-units = 1

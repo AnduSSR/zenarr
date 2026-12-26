@@ -1,0 +1,55 @@
+# TrueNAS SCALE Custom App YAML (Electric Eel 24.10+ / Fangtooth 25.04+ / 26.x)
+# Paste directly into: TrueNAS UI -> Apps -> Discover Apps -> Custom App (Install via YAML)
+
+services:
+  zenarr:
+    image: ghcr.io/andussr/zenarr:latest
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    container_name: zenarr
+    restart: unless-stopped
+
+    # Native TrueNAS SCALE `apps` UID:GID (568:568) for seamless ZFS ACL / SMB share permissions
+    user: "${PUID:-568}:${PGID:-568}"
+
+    # 256 MiB POSIX /dev/shm arena for Eclipse Zenoh 1.10 zero-copy shared-memory IPC
+    shm_size: "256m"
+
+    # Zenoh mlock()s its SHM arenas; lift Docker's 8 MiB default memlock cap
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+
+    ports:
+      - "${ZENARR_WEB_PORT:-8484}:8484/tcp"     # Unified Web UI + REST/WebSocket Gateway
+      - "${ZENARR_BT_PORT:-6881}:6881/tcp"      # Pure-Rust BitTorrent Peer-Wire Port
+      - "127.0.0.1:7447:7447/tcp"               # Optional external Zenoh mesh router port
+
+    environment:
+      ZENARR_HTTP_BIND: "0.0.0.0:8484"
+      ZENARR_UNIX_SOCKET: "/tmp/zenarr/zenoh.sock"
+      ZENARR_TCP_LISTEN: "tcp/0.0.0.0:7447"
+      ZENARR_CONFIG_DIR: "/config"
+      ZENARR_DATA_DIR: "/data"
+      ZENARR_BT_PORT: "${ZENARR_BT_PORT:-6881}"
+      ZENARR_BT_DHT: "${ZENARR_BT_DHT:-true}"
+      TMDB_API_KEY: "${TMDB_API_KEY:-}"
+      TZ: "${TZ:-Europe/Bucharest}"
+
+    volumes:
+      # Fast SSD/NVMe dataset for per-plugin WAL SQLite DBs & custom 3rd-party plugins
+      - ${ZENARR_APPDATA_PATH:-/mnt/tank/apps/zenarr}:/config
+
+      # IMPORTANT: Mount ONE unified TrueNAS ZFS dataset to /data!
+      # ZenArr creates /data/torrents/{movies,tv} and /data/media/{movies,tv} inside it,
+      # guaranteeing <1ms atomic ZFS hardlinks with zero duplicate disk blocks while seeding.
+      - ${ZENARR_MEDIA_DATASET_PATH:-/mnt/tank/data}:/data
+
+      # Ephemeral tmpfs for Unix Domain Stream Socket (`unixsock-stream//tmp/zenarr/zenoh.sock`)
+      - type: tmpfs
+        target: /tmp/zenarr
+        tmpfs:
+          size: 16777216
+          mode: 01777
