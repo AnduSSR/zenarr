@@ -319,15 +319,23 @@ impl QBitState {
             let info_hash = item.info_hash.to_ascii_lowercase();
             let persisted = meta_map.get(&info_hash);
 
-            let files: Vec<String> = self
+            let (files, best_rel_file): (Vec<String>, Option<PathBuf>) = self
                 .dl_session
                 .get(TorrentIdOrHash::Id(id))
                 .and_then(|h| {
                     h.metadata.load().as_ref().map(|m| {
-                        m.file_infos
-                            .iter()
-                            .map(|fi| fi.relative_filename.to_string_lossy().into_owned())
-                            .collect()
+                        let mut names = Vec::with_capacity(m.file_infos.len());
+                        let mut best: Option<((bool, bool, u64), PathBuf)> = None;
+                        for fi in m.file_infos.iter() {
+                            names.push(fi.relative_filename.to_string_lossy().into_owned());
+                            let video = zenarr_sdk::is_video_path(&fi.relative_filename);
+                            let non_sample = video && !zenarr_sdk::is_sample_path(&fi.relative_filename);
+                            let rank = (non_sample, video, fi.len);
+                            if best.as_ref().map(|(b, _)| rank > *b).unwrap_or(true) {
+                                best = Some((rank, fi.relative_filename.clone()));
+                            }
+                        }
+                        (names, best.map(|(_, p)| p))
                     })
                 })
                 .unwrap_or_default();
@@ -397,22 +405,28 @@ impl QBitState {
                 0.0
             };
 
-            let save_path = persisted
-                .map(|m| m.save_path.clone())
-                .unwrap_or_else(|| item.output_folder.clone());
+            let save_path = if !item.output_folder.is_empty() {
+                item.output_folder.clone()
+            } else {
+                persisted
+                    .map(|m| m.save_path.clone())
+                    .unwrap_or_default()
+            };
 
             let name = item
                 .name
                 .or_else(|| persisted.map(|m| m.name.clone()))
                 .unwrap_or_else(|| info_hash.clone());
 
-            let content_path = if let Some(first) = files.first() {
+            let content_path = if let Some(rel) = best_rel_file {
                 Some(
                     Path::new(&save_path)
-                        .join(first)
+                        .join(rel)
                         .to_string_lossy()
                         .into_owned(),
                 )
+            } else if !save_path.is_empty() {
+                Some(save_path.clone())
             } else {
                 None
             };
@@ -457,7 +471,11 @@ impl QBitState {
             "movies" | "tv" | "general" => req.category.clone(),
             _ => "general".to_string(),
         };
-        let save_dir = self.data_dir.join("torrents").join(&cat);
+        let base_cat_dir = self.data_dir.join("torrents").join(&cat);
+        let save_dir = match req.name_hint.as_deref().map(zenarr_sdk::sanitize_filename) {
+            Some(slug) if !slug.is_empty() => base_cat_dir.join(slug),
+            _ => base_cat_dir,
+        };
         std::fs::create_dir_all(&save_dir)?;
 
         let add_source = if let Some(ref b64) = req.torrent_bytes_b64 {
@@ -497,6 +515,11 @@ impl QBitState {
             .map_err(|e| anyhow!("librqbit add_torrent failed: {e}"))?;
 
         let info_hash = resp.details.info_hash.to_ascii_lowercase();
+        let actual_save_dir = if !resp.details.output_folder.is_empty() {
+            resp.details.output_folder.clone()
+        } else {
+            save_dir.to_string_lossy().into_owned()
+        };
         let name = resp
             .details
             .name
@@ -522,7 +545,7 @@ impl QBitState {
                     info_hash,
                     name,
                     cat,
-                    save_dir.to_string_lossy().as_ref(),
+                    actual_save_dir,
                     media_json,
                     now
                 ],

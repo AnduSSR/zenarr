@@ -85,6 +85,7 @@ export interface HouseholdUser {
 export interface MediaServerConfig {
   server_kind: string;
   base_url: string;
+  api_token?: string | null;
   api_token_configured: boolean;
   notify_on_import: boolean;
   last_sync: string | null;

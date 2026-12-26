@@ -27,13 +27,13 @@ use zenoh::Session;
 use zenoh::sample::SampleKind;
 
 use zenarr_sdk::{
-    DiscoverQuery, EpisodesFilter, IdPayload, TvReleaseQuery, keys, read_proc_rss_kib,
-    zenoh_query_json,
+    DiscoverQuery, EpisodesFilter, IdPayload, TvReleaseQuery, can_use_zenoh_shm, keys,
+    read_proc_rss_kib, zenoh_query_json,
 };
 
 use crate::supervisor::PluginSupervisor;
 
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(12);
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -280,7 +280,7 @@ async fn get_system_overview(State(state): State<AppState>) -> impl IntoResponse
         total_stack_rss_kib: core_rss_kib + plugins_rss,
         zenoh_unix_endpoint: state.zenoh_endpoint.clone(),
         zenoh_tcp_endpoint: state.tcp_endpoint.clone(),
-        shm_enabled: true,
+        shm_enabled: can_use_zenoh_shm(),
         same_zfs_dataset_hardlink_ready: same_dev,
         data_dir: state.data_dir.display().to_string(),
         config_dir: state.config_dir.display().to_string(),

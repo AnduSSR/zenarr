@@ -964,7 +964,7 @@ fn parse_filelist_json(body: &str, idx: &IndexerConfig) -> Result<Vec<ReleaseCan
             size_bytes: row.size,
             seeders: row.seeders,
             leechers: row.leechers,
-            download_url: row.download_link,
+            download_url: row.download_link.replace("&amp;", "&"),
             torrent_bytes_b64: None,
             initial_peers: vec![],
             info_url: Some(format!("{site_root}/details.php?id={}", row.id)),

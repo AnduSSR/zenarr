@@ -490,12 +490,13 @@ impl SonarrState {
                 series_id: Some(series_id.clone()),
                 missing_only: true,
             })?;
-            let (_, request_id) = self.get_series(&series_id)?;
+            let (series_meta, request_id) = self.get_series(&series_id)?;
             for ep in eps {
                 if !ep.monitored {
                     continue;
                 }
-                let scored = self
+                let code = format!("S{:02}E{:02}", ep.season_number, ep.episode_number);
+                match self
                     .search_releases(
                         session,
                         TvReleaseQuery {
@@ -503,19 +504,59 @@ impl SonarrState {
                             episode_id: Some(ep.id.clone()),
                         },
                     )
-                    .await?;
-                if let Some(best) = scored.into_iter().find(|s| s.approved) {
-                    let _ = self
-                        .grab_release(
+                    .await
+                {
+                    Ok(scored) => {
+                        let total = scored.len();
+                        if let Some(best) = scored.into_iter().find(|s| s.approved) {
+                            let cand_title = best.candidate.title.clone();
+                            if let Err(err) = self
+                                .grab_release(
+                                    session,
+                                    GrabReleaseRequest {
+                                        media_id: series_id.clone(),
+                                        episode_id: Some(ep.id),
+                                        candidate: best.candidate,
+                                        request_id: request_id.clone(),
+                                    },
+                                )
+                                .await
+                            {
+                                tracing::warn!(series = %series_meta.title, code = %code, release = %cand_title, error = %err, "TV auto-grab failed");
+                                let _ = publish_event(
+                                    session,
+                                    "zenarr/events/tv/grab_failed",
+                                    "sonarr",
+                                    format!("Auto-grab failed for '{} {}' ({}): {err:#}", series_meta.title, code, cand_title),
+                                    &json!({ "series_id": series_id, "code": code, "release": cand_title, "error": format!("{err:#}") }),
+                                )
+                                .await;
+                            }
+                        } else {
+                            let _ = publish_event(
+                                session,
+                                "zenarr/events/tv/no_match",
+                                "sonarr",
+                                format!(
+                                    "No release matched '{}' {} ({} candidates checked)",
+                                    series_meta.title, code, total
+                                ),
+                                &json!({ "series_id": series_id, "code": code, "candidates": total }),
+                            )
+                            .await;
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(series = %series_meta.title, code = %code, error = %err, "TV indexer search failed");
+                        let _ = publish_event(
                             session,
-                            GrabReleaseRequest {
-                                media_id: series_id.clone(),
-                                episode_id: Some(ep.id),
-                                candidate: best.candidate,
-                                request_id: request_id.clone(),
-                            },
+                            "zenarr/events/tv/search_failed",
+                            "sonarr",
+                            format!("Indexer search failed for '{}' {}: {err:#}", series_meta.title, code),
+                            &json!({ "series_id": series_id, "code": code, "error": format!("{err:#}") }),
                         )
                         .await;
+                    }
                 }
             }
         }
@@ -562,13 +603,30 @@ impl SonarrState {
                 episode,
                 ..Default::default()
             }),
-            Duration::from_secs(8),
+            Duration::from_secs(15),
         )
         .await?;
 
         let mut scored: Vec<ScoredRelease> = candidates
             .iter()
-            .map(|c| score_release(c, &profile))
+            .map(|c| {
+                let mut sr = score_release(c, &profile);
+                if let (Some(req_s), Some(cand_s)) = (season, c.parsed.season) {
+                    if cand_s != req_s {
+                        sr.approved = false;
+                        sr.rejections
+                            .push(format!("Season S{cand_s:02} != requested S{req_s:02}"));
+                    }
+                }
+                if let (Some(req_e), Some(cand_e)) = (episode, c.parsed.episode) {
+                    if !c.parsed.is_season_pack && cand_e != req_e {
+                        sr.approved = false;
+                        sr.rejections
+                            .push(format!("Episode E{cand_e:02} != requested E{req_e:02}"));
+                    }
+                }
+                sr
+            })
             .collect();
         scored.sort_by(|a, b| {
             b.approved
@@ -633,7 +691,7 @@ impl SonarrState {
             session,
             keys::torrent::ADD,
             Some(&add_req),
-            Duration::from_secs(8),
+            Duration::from_secs(25),
         )
         .await?;
 

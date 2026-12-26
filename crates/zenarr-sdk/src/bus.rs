@@ -13,8 +13,63 @@ use zenoh::{Config, Session};
 
 use crate::schemas::{BusResponse, ZenohEventEnvelope};
 
+/// Checks whether the OS `RLIMIT_MEMLOCK` is large enough for Zenoh 1.10's POSIX SHM pools.
+///
+/// `zenoh-shm` calls `mlock()` on every SHM pool creation *and* every peer segment mapping.
+/// On Linux/TrueNAS Docker containers without `ulimits.memlock = -1`, `Max locked memory` defaults
+/// to 64 KiB – 8 MiB per UID across all processes, causing `mlock()` to fail with `OS error 12`
+/// (`ENOMEM`) and silently drop replies larger than `message_size_threshold`.
+pub fn can_use_zenoh_shm() -> bool {
+    if let Ok(v) = std::env::var("ZENARR_SHM") {
+        let v = v.trim().to_ascii_lowercase();
+        if matches!(v.as_str(), "0" | "false" | "off" | "no") {
+            return false;
+        }
+        if matches!(v.as_str(), "force") {
+            return true;
+        }
+    }
+
+    if let Ok(limits) = std::fs::read_to_string("/proc/self/limits") {
+        for line in limits.lines() {
+            if let Some(rest) = line.strip_prefix("Max locked memory") {
+                if let Some(soft) = rest.split_whitespace().next() {
+                    if soft.eq_ignore_ascii_case("unlimited") {
+                        return true;
+                    }
+                    if let Ok(bytes) = soft.parse::<u64>() {
+                        // Require >= 512 MiB memlock headroom for 6 processes cross-mapping pools
+                        return bytes >= 512 * 1024 * 1024;
+                    }
+                }
+                return false;
+            }
+        }
+    }
+    false
+}
+
+fn shm_transport_json(shm_enabled: bool) -> serde_json::Value {
+    if shm_enabled {
+        serde_json::json!({
+            "enabled": true,
+            "mode": "lazy",
+            "transport_optimization": {
+                "enabled": true,
+                "pool_size": 4194304,
+                "message_size_threshold": 4096,
+                "messages": ["put", "query", "reply"]
+            }
+        })
+    } else {
+        serde_json::json!({
+            "enabled": false
+        })
+    }
+}
+
 /// Opens an embedded Zenoh 1.10 Router listening on a Unix Domain Stream Socket
-/// (and optional TCP port) with POSIX Shared Memory zero-copy optimization enabled.
+/// (and optional TCP port), enabling POSIX Shared Memory when `RLIMIT_MEMLOCK` permits.
 pub async fn open_router_session(
     unix_socket_path: &Path,
     tcp_listen: Option<&str>,
@@ -39,6 +94,7 @@ pub async fn open_router_session(
         }
     }
 
+    let shm_enabled = can_use_zenoh_shm();
     let cfg_json = serde_json::json!({
         "mode": "router",
         "listen": {
@@ -49,18 +105,7 @@ pub async fn open_router_session(
             "gossip": { "enabled": true }
         },
         "transport": {
-            "shared_memory": {
-                "enabled": true,
-                "mode": "lazy",
-                "transport_optimization": {
-                    "enabled": true,
-                    // 4 MiB arena: Zenoh mlock()s the pool, and Docker's default
-                    // RLIMIT_MEMLOCK is 8 MiB per process (16 MiB default => ENOMEM).
-                    "pool_size": 4194304,
-                    "message_size_threshold": 1024,
-                    "messages": ["put", "query", "reply"]
-                }
-            }
+            "shared_memory": shm_transport_json(shm_enabled)
         }
     });
 
@@ -72,8 +117,9 @@ pub async fn open_router_session(
 }
 
 /// Opens a Zenoh 1.10 Client session for an out-of-process micro-plugin,
-/// connecting over `unixsock-stream` + POSIX Shared Memory.
+/// connecting over `unixsock-stream` (+ POSIX Shared Memory when `RLIMIT_MEMLOCK` permits).
 pub async fn open_plugin_session(endpoint: &str) -> Result<Session> {
+    let shm_enabled = can_use_zenoh_shm();
     let cfg_json = serde_json::json!({
         "mode": "client",
         "connect": {
@@ -83,18 +129,7 @@ pub async fn open_plugin_session(endpoint: &str) -> Result<Session> {
             "multicast": { "enabled": false }
         },
         "transport": {
-            "shared_memory": {
-                "enabled": true,
-                "mode": "lazy",
-                "transport_optimization": {
-                    "enabled": true,
-                    // 4 MiB arena: Zenoh mlock()s the pool, and Docker's default
-                    // RLIMIT_MEMLOCK is 8 MiB per process (16 MiB default => ENOMEM).
-                    "pool_size": 4194304,
-                    "message_size_threshold": 1024,
-                    "messages": ["put", "query", "reply"]
-                }
-            }
+            "shared_memory": shm_transport_json(shm_enabled)
         }
     });
 

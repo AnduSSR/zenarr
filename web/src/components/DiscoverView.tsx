@@ -49,6 +49,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
   const [selectedProfile, setSelectedProfile] = useState('any');
   const [serverKind, setServerKind] = useState(mediaServer?.server_kind ?? 'jellyfin');
   const [serverUrl, setServerUrl] = useState(mediaServer?.base_url ?? 'http://127.0.0.1:8096');
+  const [serverApiKey, setServerApiKey] = useState('');
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -313,22 +314,43 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               <input
                 id="input-media-server-url"
                 className="input"
+                placeholder="http://<truenas-ip>:8096"
                 value={serverUrl}
                 onChange={(e) => setServerUrl(e.target.value)}
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="input-media-server-token">
+                API Key (Optional — triggers instant Jellyfin/Plex scan on import)
+              </label>
+              <input
+                id="input-media-server-token"
+                className="input"
+                type="password"
+                placeholder={
+                  mediaServer?.api_token_configured
+                    ? '•••••••••••••••• (saved)'
+                    : 'Jellyfin Dashboard -> API Keys -> +'
+                }
+                value={serverApiKey}
+                onChange={(e) => setServerApiKey(e.target.value)}
               />
             </div>
             <button
               id="btn-save-media-server"
               className="btn"
-              onClick={() =>
+              onClick={() => {
                 onSaveMediaServer({
                   server_kind: serverKind,
                   base_url: serverUrl,
-                  api_token_configured: true,
+                  api_token: serverApiKey.trim() || null,
+                  api_token_configured:
+                    Boolean(serverApiKey.trim()) || Boolean(mediaServer?.api_token_configured),
                   notify_on_import: true,
                   last_sync: null,
-                })
-              }
+                });
+                setServerApiKey('');
+              }}
             >
               Save Integration
             </button>

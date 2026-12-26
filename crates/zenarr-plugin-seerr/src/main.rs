@@ -320,11 +320,13 @@ fn init_db(conn: &Connection) -> Result<()> {
             id INTEGER PRIMARY KEY CHECK (id = 1),
             server_kind TEXT NOT NULL,
             base_url TEXT NOT NULL,
+            api_token TEXT,
             api_token_configured INTEGER NOT NULL DEFAULT 0,
             notify_on_import INTEGER NOT NULL DEFAULT 1,
             last_sync TEXT
         );",
     )?;
+    let _ = conn.execute("ALTER TABLE media_server ADD COLUMN api_token TEXT", []);
 
     let u_cnt: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
     if u_cnt == 0 {
@@ -443,16 +445,20 @@ impl SeerrState {
     fn get_media_server(&self) -> Result<MediaServerConfig> {
         let db = self.db.lock();
         db.query_row(
-            "SELECT server_kind, base_url, api_token_configured, notify_on_import, last_sync
+            "SELECT server_kind, base_url, api_token, api_token_configured, notify_on_import, last_sync
              FROM media_server WHERE id = 1",
             [],
             |r| {
+                let tok: Option<String> = r.get(2)?;
+                let has_tok = tok.as_deref().is_some_and(|t| !t.trim().is_empty())
+                    || r.get::<_, i64>(3)? != 0;
                 Ok(MediaServerConfig {
                     server_kind: r.get(0)?,
                     base_url: r.get(1)?,
-                    api_token_configured: r.get::<_, i64>(2)? != 0,
-                    notify_on_import: r.get::<_, i64>(3)? != 0,
-                    last_sync: r.get(4)?,
+                    api_token: None,
+                    api_token_configured: has_tok,
+                    notify_on_import: r.get::<_, i64>(4)? != 0,
+                    last_sync: r.get(5)?,
                 })
             },
         )
@@ -461,19 +467,39 @@ impl SeerrState {
 
     fn save_media_server(&self, cfg: MediaServerConfig) -> Result<MediaServerConfig> {
         let now = Utc::now().to_rfc3339();
+        let new_tok = cfg
+            .api_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
         let db = self.db.lock();
-        db.execute(
-            "UPDATE media_server
-             SET server_kind = ?1, base_url = ?2, api_token_configured = ?3, notify_on_import = ?4, last_sync = ?5
-             WHERE id = 1",
-            params![
-                cfg.server_kind,
-                cfg.base_url,
-                cfg.api_token_configured as i64,
-                cfg.notify_on_import as i64,
-                now
-            ],
-        )?;
+        if let Some(ref tok) = new_tok {
+            db.execute(
+                "UPDATE media_server
+                 SET server_kind = ?1, base_url = ?2, api_token = ?3, api_token_configured = 1, notify_on_import = ?4, last_sync = ?5
+                 WHERE id = 1",
+                params![
+                    cfg.server_kind,
+                    cfg.base_url,
+                    tok,
+                    cfg.notify_on_import as i64,
+                    now
+                ],
+            )?;
+        } else {
+            db.execute(
+                "UPDATE media_server
+                 SET server_kind = ?1, base_url = ?2, notify_on_import = ?3, last_sync = ?4
+                 WHERE id = 1",
+                params![
+                    cfg.server_kind,
+                    cfg.base_url,
+                    cfg.notify_on_import as i64,
+                    now
+                ],
+            )?;
+        }
         drop(db);
         self.get_media_server()
     }
@@ -652,27 +678,86 @@ impl SeerrState {
             }
         };
 
+        let sync_note = self.notify_media_server_refresh().await;
+
         if updated_count > 0 {
-            let ms = self.get_media_server().ok();
             let _ = publish_event(
                 session,
                 keys::requests::EVENT_AVAILABLE,
                 "seerr",
                 format!(
                     "'{}' is now AVAILABLE at {} (Media Server sync: {})",
-                    title,
-                    imported_path,
-                    ms.map(|m| m.server_kind).unwrap_or_else(|| "none".into())
+                    title, imported_path, sync_note
                 ),
                 &json!({
                     "request_id": request_id,
                     "title": title,
                     "imported_path": imported_path,
+                    "media_server_sync": sync_note,
                 }),
             )
             .await;
         }
         Ok(())
+    }
+
+    async fn notify_media_server_refresh(&self) -> String {
+        let row: Option<(String, String, Option<String>, bool)> = {
+            let db = self.db.lock();
+            db.query_row(
+                "SELECT server_kind, base_url, api_token, notify_on_import FROM media_server WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        };
+
+        let Some((kind, base_url, token, notify)) = row else {
+            return "none".to_string();
+        };
+        if !notify || kind == "none" || base_url.trim().is_empty() {
+            return "disabled".to_string();
+        }
+        let Some(tok) = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) else {
+            return format!("{kind} (watching ZFS folder; add API key for instant push)");
+        };
+
+        let base = base_url.trim().trim_end_matches('/');
+        let res = match kind.as_str() {
+            "jellyfin" | "emby" => {
+                let url = format!("{base}/Library/Refresh");
+                self.http
+                    .post(&url)
+                    .header("X-Emby-Token", &tok)
+                    .header("Content-Length", "0")
+                    .send()
+                    .await
+            }
+            "plex" => {
+                let url = format!(
+                    "{base}/library/sections/all/refresh?X-Plex-Token={}",
+                    urlencoding::encode(&tok)
+                );
+                self.http.get(&url).send().await
+            }
+            _ => return kind,
+        };
+
+        match res {
+            Ok(resp) if resp.status().is_success() => {
+                let now = Utc::now().to_rfc3339();
+                let db = self.db.lock();
+                let _ = db.execute(
+                    "UPDATE media_server SET last_sync = ?1 WHERE id = 1",
+                    params![now],
+                );
+                format!("{kind} refreshed (HTTP {})", resp.status().as_u16())
+            }
+            Ok(resp) => format!("{kind} HTTP {}", resp.status().as_u16()),
+            Err(e) => format!("{kind} unreachable ({e})"),
+        }
     }
 
     async fn discover(

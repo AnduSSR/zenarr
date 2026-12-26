@@ -406,20 +406,59 @@ impl RadarrState {
         };
 
         if req.search_on_add {
-            let scored = self.search_releases_for_movie(session, &movie_id).await?;
-            if let Some(best) = scored.into_iter().find(|s| s.approved) {
-                let (_, request_id) = self.get_movie(&movie_id)?;
-                let _ = self
-                    .grab_release(
+            let (movie_meta, request_id) = self.get_movie(&movie_id)?;
+            match self.search_releases_for_movie(session, &movie_id).await {
+                Ok(scored) => {
+                    let total = scored.len();
+                    if let Some(best) = scored.into_iter().find(|s| s.approved) {
+                        let cand_title = best.candidate.title.clone();
+                        if let Err(err) = self
+                            .grab_release(
+                                session,
+                                GrabReleaseRequest {
+                                    media_id: movie_id.clone(),
+                                    episode_id: None,
+                                    candidate: best.candidate,
+                                    request_id,
+                                },
+                            )
+                            .await
+                        {
+                            tracing::warn!(movie = %movie_meta.title, release = %cand_title, error = %err, "auto-grab failed");
+                            let _ = publish_event(
+                                session,
+                                "zenarr/events/movies/grab_failed",
+                                "radarr",
+                                format!("Auto-grab failed for '{}': {err:#}", cand_title),
+                                &json!({ "movie_id": movie_id, "release": cand_title, "error": format!("{err:#}") }),
+                            )
+                            .await;
+                        }
+                    } else {
+                        let _ = publish_event(
+                            session,
+                            "zenarr/events/movies/no_match",
+                            "radarr",
+                            format!(
+                                "No release matched profile '{}' for '{}' ({} candidates checked)",
+                                movie_meta.quality_profile_id, movie_meta.title, total
+                            ),
+                            &json!({ "movie_id": movie_id, "candidates": total }),
+                        )
+                        .await;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(movie = %movie_meta.title, error = %err, "indexer search failed on movie add");
+                    let _ = publish_event(
                         session,
-                        GrabReleaseRequest {
-                            media_id: movie_id.clone(),
-                            episode_id: None,
-                            candidate: best.candidate,
-                            request_id,
-                        },
+                        "zenarr/events/movies/search_failed",
+                        "radarr",
+                        format!("Indexer search failed for '{}': {err:#}", movie_meta.title),
+                        &json!({ "movie_id": movie_id, "error": format!("{err:#}") }),
                     )
                     .await;
+                }
             }
         }
 
@@ -451,7 +490,7 @@ impl RadarrState {
                 tmdb_id: movie.tmdb_id,
                 ..Default::default()
             }),
-            Duration::from_secs(8),
+            Duration::from_secs(15),
         )
         .await?;
 
@@ -502,7 +541,7 @@ impl RadarrState {
             session,
             keys::torrent::ADD,
             Some(&add_req),
-            Duration::from_secs(8),
+            Duration::from_secs(25),
         )
         .await?;
 

@@ -119,11 +119,38 @@ pub fn atomic_hardlink_or_copy(src: &Path, dst: &Path) -> Result<HardlinkOutcome
     })
 }
 
+pub fn is_video_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "mkv" | "mp4" | "avi" | "m4v" | "ts" | "m2ts" | "webm" | "mov" | "wmv"
+            )
+        })
+        .unwrap_or(false)
+}
+
+pub fn is_sample_path(path: &Path) -> bool {
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    lower.contains("/sample/")
+        || lower.contains("\\sample\\")
+        || path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| {
+                let sl = s.to_ascii_lowercase();
+                sl == "sample" || sl.ends_with("-sample") || sl.ends_with(".sample")
+            })
+            .unwrap_or(false)
+}
+
 pub fn pick_primary_media_file(content_path: &Path) -> Result<PathBuf> {
     if content_path.is_file() {
         return Ok(content_path.to_path_buf());
     }
-    let mut best: Option<(u64, PathBuf)> = None;
+    // Rank tuple: (is_non_sample_video, is_video, size_bytes)
+    let mut best: Option<((bool, bool, u64), PathBuf)> = None;
     if content_path.is_dir() {
         let mut stack = vec![content_path.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -134,9 +161,11 @@ pub fn pick_primary_media_file(content_path: &Path) -> Result<PathBuf> {
                 if meta.is_dir() {
                     stack.push(path);
                 } else if meta.is_file() {
-                    let len = meta.len();
-                    if best.as_ref().map(|(b, _)| len > *b).unwrap_or(true) {
-                        best = Some((len, path));
+                    let video = is_video_path(&path);
+                    let non_sample_video = video && !is_sample_path(&path);
+                    let rank = (non_sample_video, video, meta.len());
+                    if best.as_ref().map(|(b, _)| rank > *b).unwrap_or(true) {
+                        best = Some((rank, path));
                     }
                 }
             }

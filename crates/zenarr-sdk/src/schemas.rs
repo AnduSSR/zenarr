@@ -469,7 +469,9 @@ pub struct AddSeriesRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EpisodesFilter {
+    #[serde(default)]
     pub series_id: Option<String>,
+    #[serde(default)]
     pub missing_only: bool,
 }
 
@@ -583,7 +585,11 @@ pub struct HouseholdUser {
 pub struct MediaServerConfig {
     pub server_kind: String, // "jellyfin" | "plex" | "emby" | "none"
     pub base_url: String,
+    #[serde(default)]
+    pub api_token: Option<String>,
+    #[serde(default)]
     pub api_token_configured: bool,
     pub notify_on_import: bool,
+    #[serde(default)]
     pub last_sync: Option<String>,
 }

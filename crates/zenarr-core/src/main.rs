@@ -103,7 +103,7 @@ async fn main() -> Result<()> {
     tracing::info!(
         unix_endpoint = %zenoh_endpoint,
         tcp_endpoint = ?tcp_opt,
-        shm = true,
+        shm = zenarr_sdk::can_use_zenoh_shm(),
         "Embedded Eclipse Zenoh 1.10 Router started"
     );
 
