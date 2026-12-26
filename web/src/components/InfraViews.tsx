@@ -29,7 +29,14 @@ interface IndexersViewProps {
   indexers: IndexerConfig[];
   searchResults: ReleaseCandidate[];
   searching: boolean;
-  onAddIndexer: (name: string, baseUrl: string, apiKey: string) => void;
+  onAddIndexer: (
+    name: string,
+    protocol: 'torznab' | 'filelist',
+    baseUrl: string,
+    username: string,
+    apiKey: string
+  ) => void;
+  onToggleIndexer: (idx: IndexerConfig) => void;
   onDeleteIndexer: (id: string) => void;
   onTestIndexer: (id: string) => void;
   onTriggerRss: () => void;
@@ -42,6 +49,7 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
   searchResults,
   searching,
   onAddIndexer,
+  onToggleIndexer,
   onDeleteIndexer,
   onTestIndexer,
   onTriggerRss,
@@ -50,16 +58,29 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [showAdd, setShowAdd] = useState(false);
-  const [name, setName] = useState('');
-  const [url, setUrl] = useState('');
+  const [protocol, setProtocol] = useState<'filelist' | 'torznab'>('filelist');
+  const [name, setName] = useState('FileList');
+  const [url, setUrl] = useState('https://filelist.io/api.php');
+  const [username, setUsername] = useState('');
   const [apiKey, setApiKey] = useState('');
+
+  const handleProtocolChange = (next: 'filelist' | 'torznab') => {
+    setProtocol(next);
+    if (next === 'filelist') {
+      if (!name || name === 'Torznab Tracker') setName('FileList');
+      if (!url || url.includes('tracker.example')) setUrl('https://filelist.io/api.php');
+    } else {
+      if (name === 'FileList') setName('');
+      if (url === 'https://filelist.io/api.php') setUrl('');
+    }
+  };
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !url.trim()) return;
-    onAddIndexer(name.trim(), url.trim(), apiKey.trim());
-    setName('');
-    setUrl('');
+    if (protocol === 'filelist' && (!username.trim() || !apiKey.trim())) return;
+    onAddIndexer(name.trim(), protocol, url.trim(), username.trim(), apiKey.trim());
+    setUsername('');
     setApiKey('');
     setShowAdd(false);
   };
@@ -70,8 +91,8 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
         <div>
           <h1>Indexer Mesh</h1>
           <p className="page-subtitle">
-            Out-of-process Prowlarr micro-plugin — concurrent Torznab XML/JSON fan-out & reactive
-            RSS publishing onto <code>zenarr/events/indexer/rss_release</code>.
+            Out-of-process Prowlarr micro-plugin — native FileList.io API, Torznab XML/JSON
+            fan-out & reactive RSS publishing onto <code>zenarr/events/indexer/rss_release</code>.
           </p>
         </div>
         <div className="header-actions">
@@ -83,7 +104,7 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
             className="btn btn-primary"
             onClick={() => setShowAdd((v) => !v)}
           >
-            <Plus size={14} /> Add Torznab Indexer
+            <Plus size={14} /> Add Indexer
           </button>
         </div>
       </div>
@@ -92,35 +113,72 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
         <form className="panel" style={{ padding: 18 }} onSubmit={handleAdd}>
           <div className="form-grid" style={{ alignItems: 'end' }}>
             <div className="form-field">
+              <label htmlFor="select-idx-proto">Protocol</label>
+              <select
+                id="select-idx-proto"
+                className="input"
+                value={protocol}
+                onChange={(e) => handleProtocolChange(e.target.value as 'filelist' | 'torznab')}
+              >
+                <option value="filelist">FileList (filelist.io API)</option>
+                <option value="torznab">Torznab (Generic XML)</option>
+              </select>
+            </div>
+            <div className="form-field">
               <label htmlFor="input-idx-name">Indexer Name</label>
               <input
                 id="input-idx-name"
                 className="input"
-                placeholder="e.g. Private Tracker Torznab"
+                placeholder={protocol === 'filelist' ? 'FileList' : 'e.g. Private Tracker Torznab'}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 required
               />
             </div>
             <div className="form-field">
-              <label htmlFor="input-idx-url">Torznab Endpoint URL</label>
+              <label htmlFor="input-idx-url">
+                {protocol === 'filelist' ? 'FileList API URL' : 'Torznab Endpoint URL'}
+              </label>
               <input
                 id="input-idx-url"
                 className="input"
-                placeholder="https://tracker.example/api"
+                placeholder={
+                  protocol === 'filelist'
+                    ? 'https://filelist.io/api.php'
+                    : 'https://tracker.example/api'
+                }
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
                 required
               />
             </div>
+            {protocol === 'filelist' && (
+              <div className="form-field">
+                <label htmlFor="input-idx-user">FileList Username</label>
+                <input
+                  id="input-idx-user"
+                  className="input"
+                  placeholder="Your FileList username"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  required
+                />
+              </div>
+            )}
             <div className="form-field">
-              <label htmlFor="input-idx-key">API Key (Optional)</label>
+              <label htmlFor="input-idx-key">
+                {protocol === 'filelist' ? 'FileList Passkey' : 'API Key (Optional)'}
+              </label>
               <input
                 id="input-idx-key"
                 className="input"
-                placeholder="Torznab apikey"
+                type={protocol === 'filelist' ? 'password' : 'text'}
+                placeholder={
+                  protocol === 'filelist' ? 'Passkey from FileList Profile' : 'Torznab apikey'
+                }
                 value={apiKey}
                 onChange={(e) => setApiKey(e.target.value)}
+                required={protocol === 'filelist'}
               />
             </div>
             <button id="btn-submit-add-indexer" type="submit" className="btn btn-primary">
@@ -149,9 +207,14 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
             </thead>
             <tbody>
               {indexers.map((idx) => (
-                <tr key={idx.id}>
+                <tr key={idx.id} style={{ opacity: idx.enabled ? 1 : 0.5 }}>
                   <td>
                     <strong>{idx.name}</strong>
+                    {idx.username && (
+                      <div className="muted mono" style={{ fontSize: 11 }}>
+                        user: {idx.username}
+                      </div>
+                    )}
                   </td>
                   <td>
                     <span className="badge badge-cyan">{idx.protocol}</span>
@@ -159,13 +222,22 @@ export const IndexersView: React.FC<IndexersViewProps> = ({
                   <td className="mono muted">{idx.base_url}</td>
                   <td className="mono">{idx.priority}</td>
                   <td>
-                    <span className="badge badge-emerald">
-                      {idx.last_status}{' '}
-                      {idx.last_latency_ms !== null ? `(${idx.last_latency_ms} ms)` : ''}
+                    <span className={`badge ${idx.enabled ? 'badge-emerald' : ''}`}>
+                      {idx.enabled ? idx.last_status : 'disabled'}{' '}
+                      {idx.enabled && idx.last_latency_ms !== null
+                        ? `(${idx.last_latency_ms} ms)`
+                        : ''}
                     </span>
                   </td>
                   <td>
                     <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        id={`btn-idx-toggle-${idx.id}`}
+                        className="btn btn-sm"
+                        onClick={() => onToggleIndexer(idx)}
+                      >
+                        {idx.enabled ? 'Disable' : 'Enable'}
+                      </button>
                       <button
                         id={`btn-idx-test-${idx.id}`}
                         className="btn btn-sm"

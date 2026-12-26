@@ -194,6 +194,7 @@ fn init_db(conn: &Connection) -> Result<()> {
             name TEXT NOT NULL,
             protocol TEXT NOT NULL,
             base_url TEXT NOT NULL,
+            username TEXT,
             api_key TEXT,
             categories_json TEXT NOT NULL,
             priority INTEGER NOT NULL DEFAULT 25,
@@ -204,12 +205,14 @@ fn init_db(conn: &Connection) -> Result<()> {
             last_status TEXT NOT NULL DEFAULT 'healthy'
         );",
     )?;
+    // Seamless migration for existing SQLite databases created before username was added
+    let _ = conn.execute("ALTER TABLE indexers ADD COLUMN username TEXT", []);
 
     let count: i64 = conn.query_row("SELECT COUNT(*) FROM indexers", [], |r| r.get(0))?;
     if count == 0 {
         conn.execute(
-            "INSERT INTO indexers (id, name, protocol, base_url, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 1, 1, 1, 1, 'healthy')",
+            "INSERT INTO indexers (id, name, protocol, base_url, username, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, 1, 1, 1, 1, 'healthy')",
             params![
                 "open-swarm",
                 "ZenArr Open-Media BitTorrent Swarm (CC-BY)",
@@ -220,8 +223,8 @@ fn init_db(conn: &Connection) -> Result<()> {
             ],
         )?;
         conn.execute(
-            "INSERT INTO indexers (id, name, protocol, base_url, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
-             VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 1, 1, 1, 45, 'healthy')",
+            "INSERT INTO indexers (id, name, protocol, base_url, username, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, 1, 1, 1, 45, 'healthy')",
             params![
                 "archive-org",
                 "Internet Archive Public-Domain Cinema",
@@ -239,7 +242,7 @@ impl ProwlarrState {
     fn list_indexers(&self) -> Result<Vec<IndexerConfig>> {
         let db = self.db.lock();
         let mut stmt = db.prepare(
-            "SELECT id, name, protocol, base_url, api_key, categories_json, priority, enabled,
+            "SELECT id, name, protocol, base_url, username, api_key, categories_json, priority, enabled,
                     supports_rss, supports_search, last_latency_ms, last_status
              FROM indexers ORDER BY priority ASC, name ASC",
         )?;
@@ -247,24 +250,26 @@ impl ProwlarrState {
             let proto_str: String = r.get(2)?;
             let protocol = match proto_str.as_str() {
                 "torznab" => IndexerProtocol::Torznab,
+                "filelist" => IndexerProtocol::FileList,
                 "archive_org" => IndexerProtocol::ArchiveOrg,
                 _ => IndexerProtocol::LocalLoopbackSwarm,
             };
-            let cats_str: String = r.get(5)?;
+            let cats_str: String = r.get(6)?;
             let categories: Vec<u32> = serde_json::from_str(&cats_str).unwrap_or_default();
             Ok(IndexerConfig {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 protocol,
                 base_url: r.get(3)?,
-                api_key: r.get(4)?,
+                username: r.get(4)?,
+                api_key: r.get(5)?,
                 categories,
-                priority: r.get(6)?,
-                enabled: r.get::<_, i64>(7)? != 0,
-                supports_rss: r.get::<_, i64>(8)? != 0,
-                supports_search: r.get::<_, i64>(9)? != 0,
-                last_latency_ms: r.get::<_, Option<i64>>(10)?.map(|v| v as u64),
-                last_status: r.get(11)?,
+                priority: r.get(7)?,
+                enabled: r.get::<_, i64>(8)? != 0,
+                supports_rss: r.get::<_, i64>(9)? != 0,
+                supports_search: r.get::<_, i64>(10)? != 0,
+                last_latency_ms: r.get::<_, Option<i64>>(11)?.map(|v| v as u64),
+                last_status: r.get(12)?,
             })
         })?;
         let mut out = Vec::new();
@@ -280,18 +285,20 @@ impl ProwlarrState {
         }
         let proto = match cfg.protocol {
             IndexerProtocol::Torznab => "torznab",
+            IndexerProtocol::FileList => "filelist",
             IndexerProtocol::ArchiveOrg => "archive_org",
             IndexerProtocol::LocalLoopbackSwarm => "local_loopback_swarm",
         };
         let cats = serde_json::to_string(&cfg.categories)?;
         let db = self.db.lock();
         db.execute(
-            "INSERT INTO indexers (id, name, protocol, base_url, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO indexers (id, name, protocol, base_url, username, api_key, categories_json, priority, enabled, supports_rss, supports_search, last_latency_ms, last_status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 protocol = excluded.protocol,
                 base_url = excluded.base_url,
+                username = excluded.username,
                 api_key = excluded.api_key,
                 categories_json = excluded.categories_json,
                 priority = excluded.priority,
@@ -301,6 +308,7 @@ impl ProwlarrState {
                 cfg.name,
                 proto,
                 cfg.base_url,
+                cfg.username,
                 cfg.api_key,
                 cats,
                 cfg.priority,
@@ -372,6 +380,29 @@ impl ProwlarrState {
                 } else {
                     bail!("Torznab endpoint returned HTTP {}", resp.status());
                 }
+            }
+            IndexerProtocol::FileList => {
+                let (user, passkey) = filelist_credentials(&idx)?;
+                let url = format!("{}?action=latest-torrents", filelist_api_url(&idx.base_url));
+                let resp = self
+                    .http
+                    .get(&url)
+                    .basic_auth(user, Some(passkey))
+                    .send()
+                    .await?;
+                let status_code = resp.status();
+                let body = resp.text().await?;
+                if status_code.as_u16() == 429 {
+                    bail!("Rate limited by FileList (max 150 req/hr)");
+                }
+                if !status_code.is_success() {
+                    if let Ok(err) = serde_json::from_str::<FileListErrorResponse>(&body) {
+                        bail!("FileList error: {}", err.error);
+                    }
+                    bail!("FileList returned HTTP {}", status_code);
+                }
+                let items = parse_filelist_json(&body, &idx)?;
+                format!("healthy ({} latest torrents)", items.len())
             }
         };
 
@@ -612,6 +643,61 @@ impl ProwlarrState {
                 let xml = self.http.get(&url).send().await?.text().await?;
                 parse_torznab_xml(&xml, idx)
             }
+            IndexerProtocol::FileList => {
+                let (user, passkey) = filelist_credentials(idx)?;
+                let mut params_vec: Vec<String> = Vec::new();
+                let q = req.query.trim();
+
+                if q.is_empty() {
+                    params_vec.push("action=latest-torrents".to_string());
+                } else {
+                    params_vec.push("action=search-torrents".to_string());
+                    let is_imdb = q.starts_with("tt")
+                        && q.len() >= 7
+                        && q[2..].chars().all(|c| c.is_ascii_digit());
+                    if is_imdb {
+                        params_vec.push("type=imdb".to_string());
+                        params_vec.push(format!("query={}", urlencoding::encode(q)));
+                    } else {
+                        params_vec.push("type=name".to_string());
+                        params_vec.push(format!("query={}", urlencoding::encode(q)));
+                    }
+                    if let Some(s) = req.season {
+                        params_vec.push(format!("season={s}"));
+                    }
+                    if let Some(ep) = req.episode {
+                        params_vec.push(format!("episode={ep}"));
+                    }
+                }
+
+                match req.media_type.as_deref() {
+                    // Movies SD/DVD/DVD-RO/HD/4K/HD-RO/Blu-Ray/3D/4K Blu-Ray/RO Dubbed
+                    Some("movie") => params_vec.push("category=1,2,3,4,6,19,20,25,26,28".to_string()),
+                    // Cartoons/TV HD/TV SD/Anime/TV 4K/RO Dubbed/K-Drama
+                    Some("tv") => params_vec.push("category=15,21,23,24,27,28,31".to_string()),
+                    _ => {}
+                }
+
+                let url = format!("{}?{}", filelist_api_url(&idx.base_url), params_vec.join("&"));
+                let resp = self
+                    .http
+                    .get(&url)
+                    .basic_auth(user, Some(passkey))
+                    .send()
+                    .await?;
+                let status_code = resp.status();
+                let body = resp.text().await?;
+                if status_code.as_u16() == 429 {
+                    bail!("Rate limited by FileList (max 150 req/hr)");
+                }
+                if !status_code.is_success() {
+                    if let Ok(err) = serde_json::from_str::<FileListErrorResponse>(&body) {
+                        bail!("FileList error: {}", err.error);
+                    }
+                    bail!("FileList returned HTTP {}", status_code);
+                }
+                parse_filelist_json(&body, idx)
+            }
         }
     }
 
@@ -773,3 +859,180 @@ fn parse_torznab_xml(xml: &str, idx: &IndexerConfig) -> Result<Vec<ReleaseCandid
     }
     Ok(out)
 }
+
+#[derive(Debug, serde::Deserialize)]
+struct FileListErrorResponse {
+    error: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct FileListTorrent {
+    id: u64,
+    name: String,
+    download_link: String,
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    seeders: u32,
+    #[serde(default)]
+    leechers: u32,
+    #[serde(default)]
+    upload_date: String,
+    #[serde(default)]
+    category: String,
+}
+
+fn filelist_api_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        "https://filelist.io/api.php".to_string()
+    } else if trimmed.ends_with("/api.php") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/api.php")
+    }
+}
+
+fn filelist_site_root(base_url: &str) -> String {
+    let api = filelist_api_url(base_url);
+    api.trim_end_matches("/api.php").to_string()
+}
+
+fn filelist_credentials(idx: &IndexerConfig) -> Result<(String, String)> {
+    let user = idx.username.as_deref().unwrap_or("").trim();
+    let key = idx.api_key.as_deref().unwrap_or("").trim();
+    if !user.is_empty() && !key.is_empty() {
+        return Ok((user.to_string(), key.to_string()));
+    }
+    if user.is_empty() {
+        if let Some((u, p)) = key.split_once(':') {
+            if !u.trim().is_empty() && !p.trim().is_empty() {
+                return Ok((u.trim().to_string(), p.trim().to_string()));
+            }
+        }
+    }
+    bail!("FileList requires both username and passkey")
+}
+
+fn map_filelist_category(cat: &str) -> Vec<u32> {
+    let lower = cat.to_ascii_lowercase();
+    let is_tv = lower.contains("tv")
+        || lower.contains("seriale")
+        || lower.contains("anime")
+        || lower.contains("cartoon")
+        || lower.contains("desene")
+        || lower.contains("k-drama");
+    if is_tv && lower.contains("4k") {
+        vec![5000, 5045]
+    } else if is_tv {
+        vec![5000, 5040]
+    } else if lower.contains("4k") {
+        vec![2000, 2045]
+    } else if lower.contains("movie")
+        || lower.contains("filme")
+        || lower.contains("blu-ray")
+        || lower.contains("dvd")
+    {
+        vec![2000, 2040]
+    } else {
+        vec![2000, 5000]
+    }
+}
+
+fn parse_filelist_json(body: &str, idx: &IndexerConfig) -> Result<Vec<ReleaseCandidate>> {
+    let trimmed = body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(err) = serde_json::from_str::<FileListErrorResponse>(trimmed) {
+            bail!("FileList API error: {}", err.error);
+        }
+    }
+    let rows: Vec<FileListTorrent> = serde_json::from_str(trimmed)
+        .map_err(|e| anyhow!("failed to parse FileList JSON response: {e}"))?;
+    let site_root = filelist_site_root(&idx.base_url);
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let title = row.name.trim().to_string();
+        if title.is_empty() || row.download_link.trim().is_empty() {
+            continue;
+        }
+        let parsed = parse_release_title(&title);
+        out.push(ReleaseCandidate {
+            guid: format!("filelist-{}", row.id),
+            indexer_id: idx.id.clone(),
+            indexer_name: idx.name.clone(),
+            title,
+            size_bytes: row.size,
+            seeders: row.seeders,
+            leechers: row.leechers,
+            download_url: row.download_link,
+            torrent_bytes_b64: None,
+            initial_peers: vec![],
+            info_url: Some(format!("{site_root}/details.php?id={}", row.id)),
+            publish_date: if row.upload_date.is_empty() {
+                Utc::now().to_rfc3339()
+            } else {
+                row.upload_date
+            },
+            categories: map_filelist_category(&row.category),
+            parsed,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_fl_indexer() -> IndexerConfig {
+        IndexerConfig {
+            id: "fl-test".into(),
+            name: "FileList".into(),
+            protocol: IndexerProtocol::FileList,
+            base_url: "https://filelist.io".into(),
+            username: Some("demo_user".into()),
+            api_key: Some("deadbeefpasskey".into()),
+            categories: vec![2000, 5000],
+            priority: 10,
+            enabled: true,
+            supports_rss: true,
+            supports_search: true,
+            last_latency_ms: None,
+            last_status: "healthy".into(),
+        }
+    }
+
+    #[test]
+    fn parses_filelist_search_json() {
+        let idx = sample_fl_indexer();
+        let json = r#"[
+            {
+                "id": 912345,
+                "name": "Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX.DV.HDR10.HEVC-PlayBD",
+                "download_link": "https://filelist.io/download.php?id=912345&passkey=deadbeefpasskey",
+                "size": 68719476736,
+                "seeders": 412,
+                "leechers": 18,
+                "upload_date": "2024-05-14 20:15:00",
+                "category": "Filme 4K"
+            }
+        ]"#;
+        let items = parse_filelist_json(json, &idx).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].guid, "filelist-912345");
+        assert_eq!(items[0].seeders, 412);
+        assert_eq!(items[0].size_bytes, 68719476736);
+        assert_eq!(items[0].info_url.as_deref(), Some("https://filelist.io/details.php?id=912345"));
+        assert_eq!(items[0].parsed.year, Some(2024));
+        assert_eq!(items[0].categories, vec![2000, 2045]);
+    }
+
+    #[test]
+    fn surfaces_filelist_error_json() {
+        let idx = sample_fl_indexer();
+        let err_json = r#"{"error":"Invalid passkey/username!"}"#;
+        let err = parse_filelist_json(err_json, &idx).unwrap_err();
+        assert!(err.to_string().contains("Invalid passkey/username!"));
+    }
+}
+

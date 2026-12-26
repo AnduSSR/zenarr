@@ -186,6 +186,8 @@ pub struct QualityProfile {
 #[serde(rename_all = "snake_case")]
 pub enum IndexerProtocol {
     Torznab,
+    #[serde(rename = "filelist")]
+    FileList,
     ArchiveOrg,
     LocalLoopbackSwarm,
 }
@@ -196,6 +198,9 @@ pub struct IndexerConfig {
     pub name: String,
     pub protocol: IndexerProtocol,
     pub base_url: String,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
     pub api_key: Option<String>,
     pub categories: Vec<u32>,
     pub priority: i32,

@@ -194,8 +194,9 @@ export interface ScoredRelease {
 export interface IndexerConfig {
   id: string;
   name: string;
-  protocol: 'torznab' | 'archive_org' | 'local_loopback_swarm';
+  protocol: 'torznab' | 'filelist' | 'archive_org' | 'local_loopback_swarm';
   base_url: string;
+  username?: string | null;
   api_key: string | null;
   categories: number[];
   priority: number;

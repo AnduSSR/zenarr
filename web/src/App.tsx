@@ -369,24 +369,43 @@ export function App() {
     }
   };
 
-  const handleAddIndexer = async (name: string, baseUrl: string, apiKey: string) => {
+  const handleAddIndexer = async (
+    name: string,
+    protocol: 'torznab' | 'filelist',
+    baseUrl: string,
+    username: string,
+    apiKey: string
+  ) => {
     try {
       await apiRequest('/api/v1/indexers', {
         method: 'POST',
         body: JSON.stringify({
           id: '',
           name,
-          protocol: 'torznab',
+          protocol,
           base_url: baseUrl,
+          username: username || null,
           api_key: apiKey || null,
           categories: [2000, 5000],
-          priority: 20,
+          priority: protocol === 'filelist' ? 5 : 20,
           enabled: true,
           supports_rss: true,
           supports_search: true,
           last_latency_ms: null,
           last_status: 'healthy',
         }),
+      });
+      await refreshDomainState();
+    } catch (e: any) {
+      notify(e.message);
+    }
+  };
+
+  const handleToggleIndexer = async (idx: IndexerConfig) => {
+    try {
+      await apiRequest('/api/v1/indexers', {
+        method: 'POST',
+        body: JSON.stringify({ ...idx, enabled: !idx.enabled }),
       });
       await refreshDomainState();
     } catch (e: any) {
@@ -719,6 +738,7 @@ export function App() {
               searchResults={searchResults}
               searching={searching}
               onAddIndexer={handleAddIndexer}
+              onToggleIndexer={handleToggleIndexer}
               onDeleteIndexer={handleDeleteIndexer}
               onTestIndexer={handleTestIndexer}
               onTriggerRss={handleTriggerRss}
