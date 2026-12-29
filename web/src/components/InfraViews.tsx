@@ -371,14 +371,14 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
         <div>
           <h1>BitTorrent Transfers</h1>
           <p className="page-subtitle">
-            Embedded pure-Rust <code>librqbit</code> v9 micro-plugin — streaming 1 Hz zero-polling
-            telemetry over Zenoh Shared Memory.
+            Supervised headless <code>qbittorrent-nox</code> (<code>libtorrent</code> TCP + μTP)
+            micro-plugin — streaming 1 Hz telemetry over Zenoh.
           </p>
         </div>
         <div className="header-actions">
           <span className="badge badge-emerald">↓ {formatSpeed(totalDlBps)}</span>
           <span className="badge badge-cyan">↑ {formatSpeed(totalUlBps)}</span>
-          {listenPort && <span className="badge">TCP :{listenPort}</span>}
+          {listenPort && <span className="badge">TCP+μTP :{listenPort}</span>}
         </div>
       </div>
 
@@ -421,7 +421,7 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                 <th>State</th>
                 <th>Progress</th>
                 <th>Size</th>
-                <th>DL / UL</th>
+                <th>DL / UL • Peers</th>
                 <th>Controls</th>
               </tr>
             </thead>
@@ -441,6 +441,20 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                       <div className="mono muted" style={{ fontSize: 11 }}>
                         {t.content_path ?? t.save_path} • {t.info_hash.slice(0, 12)}
                       </div>
+                      {t.error && (
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 11,
+                            marginTop: 3,
+                            color: t.error.toLowerCase().includes('error')
+                              ? 'var(--status-rose, #f87171)'
+                              : 'var(--accent-amber, #fbbf24)',
+                          }}
+                        >
+                          {t.error}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <span className="badge">{t.category}</span>
@@ -475,7 +489,12 @@ export const TransfersView: React.FC<TransfersViewProps> = ({
                     </td>
                     <td className="mono">{formatBytes(t.total_bytes)}</td>
                     <td className="mono">
-                      ↓ {formatSpeed(t.download_speed_bps)} / ↑ {formatSpeed(t.upload_speed_bps)}
+                      <div>
+                        ↓ {formatSpeed(t.download_speed_bps)} / ↑ {formatSpeed(t.upload_speed_bps)}
+                      </div>
+                      <div className="muted" style={{ fontSize: 11 }}>
+                        {t.peers_connected} connected peers
+                      </div>
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 5 }}>

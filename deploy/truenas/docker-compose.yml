@@ -23,9 +23,10 @@ services:
         hard: -1
 
     ports:
-      - "${ZENARR_WEB_PORT:-8484}:8484/tcp"     # Unified Web UI + REST/WebSocket Gateway
-      - "${ZENARR_BT_PORT:-6881}:6881/tcp"      # Pure-Rust BitTorrent Peer-Wire Port
-      - "127.0.0.1:7447:7447/tcp"               # Optional external Zenoh mesh router port
+      - "${ZENARR_WEB_PORT:-8484}:8484/tcp"                     # Unified Web UI + REST/WebSocket Gateway
+      - "${ZENARR_BT_PORT:-6881}:${ZENARR_BT_PORT:-6881}/tcp"   # BitTorrent Peer-Wire TCP
+      - "${ZENARR_BT_PORT:-6881}:${ZENARR_BT_PORT:-6881}/udp"   # BitTorrent μTP / DHT / UDP Trackers
+      - "127.0.0.1:7447:7447/tcp"                               # Optional external Zenoh mesh router port
 
     environment:
       ZENARR_HTTP_BIND: "0.0.0.0:8484"
