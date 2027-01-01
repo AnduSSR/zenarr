@@ -422,18 +422,39 @@ async fn maybe_start_qbittorrent_nox(
         return Ok(None);
     }
 
-    let has_nox = std::process::Command::new("qbittorrent-nox")
+    let profile_dir = config_dir.join("qbittorrent-engine");
+    let qbit_conf_dir = profile_dir.join("qBittorrent/config");
+    let cache_dir = profile_dir.join(".cache");
+    std::fs::create_dir_all(&qbit_conf_dir)?;
+    std::fs::create_dir_all(&cache_dir)?;
+
+    let probe = std::process::Command::new("qbittorrent-nox")
         .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
+        .env("HOME", &profile_dir)
+        .env("XDG_CONFIG_HOME", &profile_dir)
+        .env("XDG_DATA_HOME", &profile_dir)
+        .env("XDG_CACHE_HOME", &cache_dir)
+        .output();
+
+    let has_nox = match probe {
+        Ok(ref o) if o.status.success() => true,
+        Ok(ref o) => {
+            tracing::warn!(
+                status = ?o.status,
+                stderr = %String::from_utf8_lossy(&o.stderr).trim(),
+                "qbittorrent-nox --version failed; falling back to embedded librqbit engine"
+            );
+            false
+        }
+        Err(ref e) => {
+            tracing::info!(error = %e, "qbittorrent-nox not found on PATH; using embedded librqbit engine");
+            false
+        }
+    };
     if !has_nox {
-        tracing::info!("qbittorrent-nox not found on PATH; using embedded librqbit engine");
         return Ok(None);
     }
 
-    let profile_dir = config_dir.join("qbittorrent-engine");
-    let qbit_conf_dir = profile_dir.join("qBittorrent/config");
-    std::fs::create_dir_all(&qbit_conf_dir)?;
     let conf_path = qbit_conf_dir.join("qBittorrent.conf");
     let default_save = torrents_root.join("general");
 
@@ -460,6 +481,10 @@ async fn maybe_start_qbittorrent_nox(
     let mut child = tokio::process::Command::new("qbittorrent-nox")
         .arg(format!("--profile={}", profile_dir.display()))
         .arg(format!("--webui-port={webui_port}"))
+        .env("HOME", &profile_dir)
+        .env("XDG_CONFIG_HOME", &profile_dir)
+        .env("XDG_DATA_HOME", &profile_dir)
+        .env("XDG_CACHE_HOME", &cache_dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)
